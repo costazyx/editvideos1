@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Editor de vídeos verticais</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Bangers&family=Bebas+Neue&family=Inter:wght@700&family=Luckiest+Guy&family=Montserrat:wght@800;900&family=Playfair+Display:wght@900&family=Poppins:wght@800&family=Press+Start+2P&family=Roboto:wght@700&family=Rubik:wght@800&family=Sora:wght@400;600&family=Special+Elite&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#1b1a24;--panel:#25232f;--line:#3a3748;--tx:#efeaf5;--mut:#9b95ad;--ac:#5b8cff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 Sora,system-ui,sans-serif}
+header{padding:16px 24px;border-bottom:1px solid var(--line);font-weight:600;font-size:16px}
+main{display:grid;grid-template-columns:minmax(260px,360px) 1fr;gap:24px;padding:24px;max-width:1100px;margin:auto}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+.stage{position:sticky;top:12px;align-self:start}
+canvas{width:100%;aspect-ratio:9/16;background:#000;border-radius:14px;display:block}
+.bar{display:flex;gap:8px;margin-top:10px;align-items:center}
+.bar input[type=range]{flex:1}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+h2{margin:0 0 10px;font-size:14px;font-weight:600}
+button,select,input[type=file]::file-selector-button{background:var(--ac);color:#fff;border:0;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+button.sec,select{background:#34313f;color:var(--tx)}
+button:disabled{opacity:.5;cursor:wait}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
+label{display:flex;gap:6px;align-items:center;color:var(--mut)}
+.styles{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+.st{background:#111018;border:2px solid transparent;border-radius:10px;height:64px;font-size:20px;display:flex;align-items:center;justify-content:center;padding:0;text-align:center;line-height:1}
+.st small{display:block;font:10px Sora,sans-serif;color:var(--mut);margin-top:4px}
+.st[aria-pressed=true]{border-color:var(--ac)}
+.song{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.song span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mut{color:var(--mut);font-size:12px}
+</style>
+</head>
+<body>
+<header>Editor de vídeos verticais</header>
+<main>
+  <div class="stage">
+    <canvas id="cv" width="1080" height="1920"></canvas>
+    <div class="bar"><button id="play" class="sec">Reproduzir</button><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Posição"></div>
+  </div>
+  <div>
+    <section>
+      <h2>Vídeo e legendas automáticas</h2>
+      <input id="file" type="file" accept="video/*">
+      <div class="row">
+        <select id="lang" aria-label="Idioma falado"><option value="portuguese">Português</option><option value="english">English</option><option value="spanish">Español</option><option value="french">Français</option><option value="">Detetar</option></select>
+        <button id="tr" disabled>Gerar legendas</button>
+        <span id="status" class="mut">Escolhe um vídeo.</span>
+      </div>
+      <p class="mut">A transcrição corre no teu navegador (grátis, sem servidor). Na primeira vez descarrega o modelo (~100 MB).</p>
+    </section>
+    <section>
+      <h2>Estilo da legenda</h2>
+      <div class="styles" id="styles"></div>
+      <div class="row">
+        <label>Texto <input id="ct" type="color"></label>
+        <label>Palavra ativa <input id="ca" type="color"></label>
+        <label>Tamanho <input id="sz" type="range" min="60" max="150" value="100"></label>
+        <label>Posição <input id="py" type="range" min="15" max="90" value="68"></label>
+      </div>
+    </section>
+    <section>
+      <h2>Músicas guardadas</h2>
+      <input id="mfile" type="file" accept="audio/*" multiple>
+      <div id="songs"></div>
+      <div class="row">
+        <label>Volume da música <input id="vm" type="range" min="0" max="100" value="30"></label>
+        <label>Volume original <input id="vv" type="range" min="0" max="100" value="100"></label>
+      </div>
+      <p class="mut">As músicas ficam guardadas neste navegador, mesmo depois de fechares a página.</p>
+    </section>
+    <section>
+      <h2>Exportar</h2>
+      <button id="exp" disabled>Exportar vídeo</button>
+      <span id="es" class="mut"></span>
+      <p class="mut">A exportação grava em tempo real: mantém este separador aberto e à vista até terminar.</p>
+    </section>
+  </div>
+</main>
+<script type="module">
+import {pipeline} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2';
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),W=1080,H=1920;
+const video=document.createElement('video');video.playsInline=true;video.preload='auto';
+const music=new Audio();music.loop=true;
+
+// ---------- 15 estilos ----------
+// n=palavras por ecrã, f=fonte, up=maiúsculas, c=texto, a=palavra ativa, s=contorno, sw=espessura, g=brilho, box=fundo, ab=caixa na palavra ativa
+const S=[
+{id:'Hormozi',n:3,f:'Montserrat',w:900,up:1,c:'#ffffff',a:'#ffe600',s:'#000',sw:.16,sh:1},
+{id:'Neon',n:3,f:'Poppins',w:800,c:'#ffffff',a:'#ff2bd6',g:'#00e5ff'},
+{id:'MrBeast',n:1,f:'Luckiest Guy',w:400,up:1,c:'#ffe600',a:'#ffe600',s:'#000',sw:.2,size:120,sh:1},
+{id:'TikTok clássico',n:4,f:'Montserrat',w:800,c:'#ffffff',a:'#25f4ee',box:'rgba(0,0,0,.6)',size:72},
+{id:'Karaoke verde',n:3,f:'Rubik',w:800,up:1,c:'#ffffff',a:'#39ff14',s:'#000',sw:.12},
+{id:'Caixa roxa',n:3,f:'Poppins',w:800,up:1,c:'#ffffff',a:'#ffffff',ab:'#7c3aed',sh:1},
+{id:'Minimal',n:4,f:'Inter',w:700,c:'#ffffff',a:'#ffd60a',sh:1,size:68},
+{id:'Comic',n:2,f:'Bangers',w:400,up:1,c:'#ffe600',a:'#ff3b30',s:'#000',sw:.18,size:110},
+{id:'Pixel',n:2,f:'Press Start 2P',w:400,c:'#ffffff',a:'#ff5ac8',s:'#000',sw:.12,size:56},
+{id:'Dourado',n:3,f:'Playfair Display',w:900,c:'#f5d27a',a:'#ffffff',s:'#3a2a00',sw:.1,sh:1},
+{id:'Fogo',n:2,f:'Anton',w:400,up:1,c:'#ffffff',a:'#ff6a00',g:'#ff2200',size:110},
+{id:'Máquina escrever',n:4,f:'Special Elite',w:400,c:'#111111',a:'#d00000',box:'rgba(255,255,255,.92)',size:66},
+{id:'Reels rosa',n:3,f:'Poppins',w:800,up:1,c:'#ffffff',a:'#ffffff',ab:'#ff2e93'},
+{id:'Contorno',n:2,f:'Bebas Neue',w:400,up:1,c:null,a:'#ffe600',s:'#ffffff',sw:.07,size:120},
+{id:'Legenda TV',n:5,f:'Roboto',w:700,c:'#ffe600',a:'#ffffff',box:'rgba(0,0,0,.75)',size:60}
+];
+let cur=S[0],words=[],hasVideo=false;
+const demo=['ISTO','É','UM','EXEMPLO','DE','LEGENDA'].map((t,i)=>({t,s:i*.5,e:i*.5+.5}));
+
+// ---------- desenho ----------
+function wordIndex(ws,t){
+  let i=ws.findIndex(w=>t>=w.s&&t<w.e);
+  if(i<0){let j=-1;ws.forEach((w,k)=>{if(w.s<=t)j=k});if(j>=0&&t-ws[j].e<.35)i=j}
+  return i;
+}
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill()}
+function caption(t){
+  const demoMode=!words.length;
+  const ws=demoMode?demo:words;
+  if(demoMode)t=(performance.now()/1000)%3;
+  const i=wordIndex(ws,t);if(i<0)return;
+  const st=cur,n=st.n,p=Math.floor(i/n),page=ws.slice(p*n,p*n+n);
+  const fs=(st.size||84)*$('sz').value/100;
+  ctx.font=`${st.w} ${fs}px "${st.f}"`;ctx.textBaseline='middle';ctx.textAlign='left';ctx.lineJoin='round';
+  const gap=fs*.28,maxW=900,lines=[[]];let lw=0;
+  page.forEach((w,k)=>{
+    const tx=st.up?w.t.trim().toUpperCase():w.t.trim();
+    const mw=ctx.measureText(tx).width;
+    if(lw+mw>maxW&&lines.at(-1).length){lines.push([]);lw=0}
+    lines.at(-1).push({tx,mw,k,w});lw+=mw+gap;
+  });
+  const lh=fs*1.28,y0=H*$('py').value/100-(lines.length*lh)/2;
+  const tc=$('ct').value,ac=$('ca').value;
+  if(st.box){
+    const bw=Math.max(...lines.map(l=>l.reduce((a,o)=>a+o.mw+gap,-gap)))+60;
+    ctx.fillStyle=st.box;rr((W-bw)/2,y0-14,bw,lines.length*lh+28,28);
+  }
+  lines.forEach((l,li)=>{
+    const tw=l.reduce((a,o)=>a+o.mw+gap,-gap);let x=(W-tw)/2;const y=y0+li*lh+lh/2;
+    l.forEach(o=>{
+      const act=p*n+o.k===i,pop=act?Math.min(1,(t-o.w.s)/.12):1,sc=act?1.1+.2*(1-pop):1;
+      ctx.save();ctx.translate(x+o.mw/2,y);ctx.scale(sc,sc);
+      if(act&&st.ab){ctx.fillStyle=st.ab;rr(-o.mw/2-18,-fs*.62,o.mw+36,fs*1.24,22)}
+      ctx.shadowColor='transparent';ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+      if(st.sh){ctx.shadowColor='rgba(0,0,0,.65)';ctx.shadowBlur=14;ctx.shadowOffsetY=5}
+      if(st.g){ctx.shadowColor=act?ac:st.g;ctx.shadowBlur=fs*.55}
+      if(st.s){ctx.lineWidth=fs*st.sw;ctx.strokeStyle=st.s;ctx.strokeText(o.tx,-o.mw/2,0)}
+      const fill=act?ac:(st.c===null?null:tc);
+      if(fill){ctx.fillStyle=fill;ctx.fillText(o.tx,-o.mw/2,0);if(st.g)ctx.fillText(o.tx,-o.mw/2,0)}
+      ctx.restore();x+=o.mw+gap;
+    });
+  });
+}
+function frame(){
+  ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
+  if(hasVideo&&video.videoWidth){
+    const k=Math.max(W/video.videoWidth,H/video.videoHeight),w=video.videoWidth*k,h=video.videoHeight*k;
+    ctx.drawImage(video,(W-w)/2,(H-h)/2,w,h);
+  }else{ctx.fillStyle='#2b2938';ctx.fillRect(0,0,W,H)}
+  caption(video.currentTime||0);
+  if(video.duration&&!seeking)$('seek').value=video.currentTime/video.duration*1000;
+  requestAnimationFrame(frame);
+}
+let seeking=false;
+$('seek').addEventListener('pointerdown',()=>seeking=true);
+$('seek').addEventListener('input',e=>{if(video.duration)video.currentTime=e.target.value/1000*video.duration});
+$('seek').addEventListener('pointerup',()=>seeking=false);
+
+// ---------- estilos UI ----------
+function pick(s){
+  cur=s;document.fonts.load(`${s.w} 40px "${s.f}"`);
+  $('ct').value=s.c||'#ffffff';$('ca').value=s.a;
+  document.querySelectorAll('.st').forEach(b=>b.setAttribute('aria-pressed',b.dataset.id===s.id));
+}
+S.forEach(s=>{
+  const b=document.createElement('button');b.className='st';b.dataset.id=s.id;
+  b.innerHTML=`<div><span style="font-family:'${s.f}';font-weight:${s.w};color:${s.c||s.a};${s.g?`text-shadow:0 0 8px ${s.g}`:''}">Aa</span><small>${s.id}</small></div>`;
+  b.addEventListener('click',()=>pick(s));$('styles').append(b);
+});
+pick(S[0]);
+
+// ---------- vídeo ----------
+let file=null;
+$('file').addEventListener('change',e=>{
+  file=e.target.files[0];if(!file)return;
+  video.src=URL.createObjectURL(file);hasVideo=true;words=[];
+  $('tr').disabled=false;$('exp').disabled=false;$('status').textContent='Pronto para gerar legendas.';
+});
+video.addEventListener('ended',()=>{music.pause();$('play').textContent='Reproduzir'});
+
+// ---------- áudio (vídeo + música) ----------
+let ac,dest,gv,gm;
+function audio(){
+  if(ac)return ac.resume();
+  ac=new AudioContext();dest=ac.createMediaStreamDestination();
+  gv=ac.createGain();gm=ac.createGain();
+  ac.createMediaElementSource(video).connect(gv);ac.createMediaElementSource(music).connect(gm);
+  [gv,gm].forEach(g=>{g.connect(dest);g.connect(ac.destination)});
+  setVol();return ac.resume();
+}
+function setVol(){if(!ac)return;gv.gain.value=$('vv').value/100;gm.gain.value=$('vm').value/100}
+$('vv').addEventListener('input',setVol);$('vm').addEventListener('input',setVol);
+async function play(){
+  await audio();
+  if(video.currentTime>=video.duration-.05)video.currentTime=0;
+  if(music.src){music.currentTime=video.currentTime%(music.duration||1e9);music.play()}
+  await video.play();$('play').textContent='Pausar';
+}
+function pause(){video.pause();music.pause();$('play').textContent='Reproduzir'}
+$('play').addEventListener('click',()=>video.paused?play():pause());
+
+// ---------- transcrição (Whisper no navegador) ----------
+let asr;
+$('tr').addEventListener('click',async()=>{
+  const btn=$('tr'),st=$('status');btn.disabled=true;
+  try{
+    st.textContent='A ler o áudio…';
+    const buf=await file.arrayBuffer(),tmp=new AudioContext(),dec=await tmp.decodeAudioData(buf);tmp.close();
+    const off=new OfflineAudioContext(1,Math.ceil(dec.duration*16000),16000),src=off.createBufferSource();
+    src.buffer=dec;src.connect(off.destination);src.start();
+    const pcm=(await off.startRendering()).getChannelData(0);
+    if(!asr){
+      st.textContent='A descarregar o modelo…';
+      asr=await pipeline('automatic-speech-recognition','onnx-community/whisper-base_timestamped',{
+        progress_callback:p=>{if(p.status==='progress')st.textContent=`Modelo: ${Math.round(p.progress)}%`}});
+    }
+    st.textContent='A transcrever (pode demorar)…';
+    const lang=$('lang').value||null;
+    const r=await asr(pcm,{return_timestamps:'word',chunk_length_s:30,stride_length_s:5,language:lang,task:'transcribe'});
+    words=r.chunks.map(c=>({t:c.text.trim(),s:c.timestamp[0],e:c.timestamp[1]??c.timestamp[0]+.4})).filter(w=>w.t);
+    st.textContent=`${words.length} palavras. Escolhe um estilo e reproduz.`;
+  }catch(err){console.error(err);st.textContent='Erro na transcrição: '+err.message}
+  btn.disabled=false;
+});
+
+// ---------- biblioteca de músicas (IndexedDB) ----------
+const db=await new Promise((res,rej)=>{
+  const r=indexedDB.open('editor-videos',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('music',{keyPath:'id',autoIncrement:true});
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);
+});
+const dbop=(mode,fn)=>new Promise((res,rej)=>{
+  const t=db.transaction('music',mode),r=fn(t.objectStore('music'));
+  t.oncomplete=()=>res(r.result);t.onerror=()=>rej(t.error);
+});
+let sel=null;
+async function songs(){
+  const list=await dbop('readonly',s=>s.getAll()),box=$('songs');box.innerHTML='';
+  if(!list.length)box.innerHTML='<p class="mut">Ainda não tens músicas. Adiciona ficheiros de áudio acima.</p>';
+  list.forEach(m=>{
+    const d=document.createElement('div');d.className='song';
+    d.innerHTML=`<label><input type="radio" name="m" ${sel===m.id?'checked':''}></label><span></span><button class="sec">Apagar</button>`;
+    d.querySelector('span').textContent=m.name;
+    d.querySelector('input').addEventListener('change',()=>{sel=m.id;music.src=URL.createObjectURL(m.blob);if(!video.paused)music.play()});
+    d.querySelector('button').addEventListener('click',async()=>{
+      await dbop('readwrite',s=>s.delete(m.id));
+      if(sel===m.id){sel=null;music.pause();music.removeAttribute('src')}
+      songs();
+    });
+    box.append(d);
+  });
+  const none=document.createElement('div');none.className='song';
+  none.innerHTML=`<label><input type="radio" name="m" ${sel===null?'checked':''}> Sem música</label>`;
+  none.querySelector('input').addEventListener('change',()=>{sel=null;music.pause();music.removeAttribute('src')});
+  box.append(none);
+}
+$('mfile').addEventListener('change',async e=>{
+  for(const f of e.target.files)await dbop('readwrite',s=>s.add({name:f.name,blob:f}));
+  e.target.value='';songs();
+});
+songs();
+if(navigator.storage?.persist)navigator.storage.persist();
+
+// ---------- exportar ----------
+$('exp').addEventListener('click',async()=>{
+  const b=$('exp'),es=$('es');b.disabled=true;pause();await audio();
+  video.currentTime=0;await new Promise(r=>{video.onseeked=()=>{video.onseeked=null;r()}});
+  const stream=cv.captureStream(30);dest.stream.getAudioTracks().forEach(t=>stream.addTrack(t));
+  const mime=['video/mp4;codecs=avc1,mp4a.40.2','video/webm;codecs=vp9,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+  const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:8e6}),chunks=[];
+  rec.ondataavailable=e=>chunks.push(e.data);
+  const done=new Promise(r=>rec.onstop=r);
+  rec.start();es.textContent=' A gravar… não feches este separador.';
+  await play();await new Promise(r=>video.addEventListener('ended',r,{once:true}));
+  rec.stop();await done;
+  const ext=mime.includes('mp4')?'mp4':'webm',a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(chunks,{type:mime}));a.download=`video-legendado.${ext}`;a.click();
+  es.textContent=' Concluído.';b.disabled=false;
+});
+
+frame();
+</script>
+</body>
+</html>
